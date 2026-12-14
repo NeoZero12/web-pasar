@@ -34,6 +34,11 @@ type CollectionConfig = {
 	fields: Field[];
 };
 
+type PromoProductOption = {
+	collection: string;
+	record: AdminRecord;
+};
+
 type PageMode = "dashboard" | "list" | "create" | "edit" | "delete" | "settings";
 
 type RouteConfig = {
@@ -44,7 +49,9 @@ type RouteConfig = {
 
 const statusOptions = ["Aktif", "Tidak aktif"];
 const categoryOptions = ["Hewan", "Bunga", "Ikan", "Perlengkapan"];
-const stallCategories = new Set(["birds", "fish", "pets", "supplies"]);
+const communityCategoryOptions = ["Umum", "Burung", "Ikan Hias", "Bunga", "Hewan"];
+const locationCategoryOptions = ["Area umum", "Bunga", "Burung", "Ikan Hias", "Hewan", "Perlengkapan"];
+const stallCategories = new Set(["flowers", "birds", "fish", "pets", "supplies"]);
 const discountableCollections = new Set(["flowers", ...stallCategories]);
 
 const collections: Record<string, CollectionConfig> = {
@@ -53,7 +60,7 @@ const collections: Record<string, CollectionConfig> = {
 		singular: "Bunga",
 		fields: [
 			{ key: "name", label: "Nama bunga", required: true },
-			{ key: "category", label: "Kategori", type: "select", options: categoryOptions },
+			{ key: "category", label: "Kategori", type: "select", options: ["Bunga"] },
 			{ key: "price", label: "Harga", type: "currency" },
 			{ key: "stock", label: "Stok", type: "number" },
 			{ key: "status", label: "Status", type: "select", options: statusOptions },
@@ -147,9 +154,9 @@ const collections: Record<string, CollectionConfig> = {
 		label: "Forum Komunitas",
 		singular: "Kiriman forum",
 		fields: [
-			{ key: "title", label: "Judul kiriman", required: true },
+			{ key: "title", label: "Judul kiriman" },
 			{ key: "author", label: "Nama penulis" },
-			{ key: "category", label: "Kategori", type: "select", options: categoryOptions },
+			{ key: "category", label: "Topik", type: "select", options: communityCategoryOptions },
 			{ key: "content", label: "Isi kiriman", type: "textarea", required: true },
 			{ key: "imageUrl", label: "Foto atau gambar", type: "image" },
 			{ key: "status", label: "Status", type: "select", options: statusOptions },
@@ -161,7 +168,7 @@ const collections: Record<string, CollectionConfig> = {
 		fields: [
 			{ key: "name", label: "Nama lokasi", required: true },
 			{ key: "sector", label: "Blok atau area" },
-			{ key: "category", label: "Kategori kios" },
+			{ key: "category", label: "Kategori kios", type: "select", options: locationCategoryOptions },
 			{ key: "latitude", label: "Garis lintang", type: "number" },
 			{ key: "longitude", label: "Garis bujur", type: "number" },
 			{ key: "description", label: "Keterangan", type: "textarea" },
@@ -357,8 +364,12 @@ function formatDate(value: unknown): string {
 }
 
 function primaryText(record: AdminRecord): string {
-	const value = record.name ?? record.title ?? record.email ?? record.id;
-	return typeof value === "string" ? value : String(value ?? "Tanpa nama");
+	for (const key of ["name", "title", "author", "email", "id"]) {
+		const value = record[key];
+		if (typeof value === "string" && value.trim()) return value.trim();
+		if (typeof value === "number") return String(value);
+	}
+	return "Tanpa nama";
 }
 
 function displayValue(value: unknown): string {
@@ -397,13 +408,29 @@ function localDateKey(): string {
 	return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-function getActivePromoPercent(promos: AdminRecord[], today = localDateKey()): number {
+function getActivePromoPercent(
+	promos: AdminRecord[],
+	today = localDateKey(),
+	product?: AdminRecord,
+	productCollection?: string,
+	fallbackStallId = "",
+): number {
 	const active = promos
 		.filter((promo) => {
 			if (String(promo.status).toLocaleLowerCase("id-ID") !== "aktif") return false;
 			const startDate = typeof promo.startDate === "string" ? promo.startDate : "";
 			const endDate = typeof promo.endDate === "string" ? promo.endDate : "";
-			return (!startDate || startDate <= today) && (!endDate || endDate >= today);
+			if ((startDate && startDate > today) || (endDate && endDate < today)) return false;
+			if (!product) return true;
+			const productId = typeof promo.productId === "string" ? promo.productId : "";
+			if (productId) {
+				return productId === product.id && (!promo.productCollection || promo.productCollection === productCollection);
+			}
+			const targetStallId = typeof promo.stallId === "string" ? promo.stallId : "";
+			if (targetStallId) {
+				return product.stallId === targetStallId || (!product.stallId && fallbackStallId === targetStallId);
+			}
+			return true;
 		})
 		.sort((first, second) => String(second.updatedAt ?? second.createdAt ?? "").localeCompare(String(first.updatedAt ?? first.createdAt ?? "")))[0];
 	const percent = Number(active?.discountPercent);
@@ -419,11 +446,31 @@ function promoStatusLabel(promo: AdminRecord, today: string): string {
 }
 
 function promoPeriodsOverlap(first: AdminRecord, second: Record<string, unknown>): boolean {
+	const firstProductId = typeof first.productId === "string" ? first.productId : "";
+	const secondProductId = typeof second.productId === "string" ? second.productId : "";
+	const firstStallId = typeof first.stallId === "string" ? first.stallId : "";
+	const secondStallId = typeof second.stallId === "string" ? second.stallId : "";
+	if (firstProductId && secondProductId) {
+		if (firstProductId !== secondProductId) return false;
+		if (first.productCollection && second.productCollection && first.productCollection !== second.productCollection) return false;
+	} else if (firstProductId || secondProductId) {
+		if (firstStallId && secondStallId && firstStallId !== secondStallId) return false;
+	} else if (firstStallId && secondStallId && firstStallId !== secondStallId) {
+		return false;
+	}
 	const firstStart = typeof first.startDate === "string" ? first.startDate : "0000-01-01";
 	const firstEnd = typeof first.endDate === "string" ? first.endDate : "9999-12-31";
 	const secondStart = typeof second.startDate === "string" ? second.startDate : "0000-01-01";
 	const secondEnd = typeof second.endDate === "string" ? second.endDate : "9999-12-31";
 	return firstStart <= secondEnd && secondStart <= firstEnd;
+}
+
+function locationMapUrl(latitude: string, longitude: string): string | null {
+	if (!latitude.trim() || !longitude.trim()) return null;
+	const lat = Number(latitude);
+	const lon = Number(longitude);
+	if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+	return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=18/${lat}/${lon}`;
 }
 
 function csvValue(value: unknown): string {
@@ -625,6 +672,11 @@ export default function AdminWorkspace() {
 	const [dashboardCounts, setDashboardCounts] = useState<Record<string, number>>({});
 	const [dashboardError, setDashboardError] = useState("");
 	const [promoDiscountPercent, setPromoDiscountPercent] = useState(0);
+	const [promoRecords, setPromoRecords] = useState<AdminRecord[]>([]);
+	const [promoStalls, setPromoStalls] = useState<AdminRecord[]>([]);
+	const [promoProducts, setPromoProducts] = useState<PromoProductOption[]>([]);
+	const [promoDataLoadedKey, setPromoDataLoadedKey] = useState("");
+	const [promoDataError, setPromoDataError] = useState("");
 	const [localToday, setLocalToday] = useState("");
 	const [currentAdmin, setCurrentAdmin] = useState<AdminIdentity | null>(null);
 	const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
@@ -640,6 +692,13 @@ export default function AdminWorkspace() {
 	const stallLoadKey = `${collectionName}:${reloadKey}`;
 	const routeContextReady = routeContextPath === pathname;
 	const selectedStall = stalls.find((item) => item.id === stallId && item.category === collectionName);
+	const selectedPromoStall = promoStalls.find((item) => item.id === formValues.promoStallId);
+	const promoRequestKey = `${collectionName}:${route.mode}`;
+	const promoDataLoading = collectionName === "promos" && (route.mode === "create" || route.mode === "edit") && promoDataLoadedKey !== promoRequestKey;
+	const selectedPromoProduct = promoProducts.find(({ collection: itemCollection, record: item }) => `${itemCollection}:${item.id}` === formValues.promoProductKey);
+	const promoProductsForStall = selectedPromoStall
+		? promoProducts.filter(({ collection: itemCollection, record: item }) => itemCollection === selectedPromoStall.category && (item.stallId === selectedPromoStall.id || (!item.stallId && stallNumber(selectedPromoStall) === 1)))
+		: [];
 	const orderedStalls = stalls.filter((item) => item.category === collectionName).sort((first, second) => stallNumber(first) - stallNumber(second));
 	const nextStallNumber = Math.max(0, ...orderedStalls.map(stallNumber)) + 1;
 	const pageLoadKey = `${pathname}:${reloadKey}:${recordId}:${collectionName}:${stallId}`;
@@ -700,10 +759,37 @@ export default function AdminWorkspace() {
 		if (!localToday) return;
 		let active = true;
 		void listRecords("promos")
-			.then((promos) => { if (active) setPromoDiscountPercent(getActivePromoPercent(promos, localToday)); })
+			.then((promos) => {
+				if (!active) return;
+				setPromoRecords(promos);
+				setPromoDiscountPercent(getActivePromoPercent(promos, localToday));
+			})
 			.catch(() => {});
 		return () => { active = false; };
 	}, [localToday]);
+
+	useEffect(() => {
+		if (collectionName !== "promos" || (route.mode !== "create" && route.mode !== "edit")) return;
+		let active = true;
+		void Promise.all([
+			listRecords("stalls"),
+			...Array.from(stallCategories, (productCollection) => listRecords(productCollection).then((data) => data.map((record) => ({ collection: productCollection, record })))),
+		]).then(([stallData, ...productData]) => {
+			if (!active) return;
+			setPromoDataError("");
+			setPromoStalls((stallData as AdminRecord[]).filter((stall) => !stall.status || String(stall.status).toLocaleLowerCase("id-ID") === "aktif"));
+			setPromoProducts((productData as PromoProductOption[][]).flat().filter(({ record: product }) => {
+				const active = !product.status || String(product.status).toLocaleLowerCase("id-ID") === "aktif";
+				const inStock = product.stock === undefined || product.stock === null || product.stock === "" || Number(product.stock) > 0;
+				return active && inStock;
+			}));
+		}).catch((error: unknown) => {
+			if (active) setPromoDataError(error instanceof Error ? error.message : "Stan dan produk promo gagal dimuat.");
+		}).finally(() => {
+			if (active) setPromoDataLoadedKey(promoRequestKey);
+		});
+		return () => { active = false; };
+	}, [collectionName, route.mode, promoRequestKey]);
 
 	useEffect(() => {
 		if (!isStallCollection) return;
@@ -767,9 +853,13 @@ export default function AdminWorkspace() {
 				setRecord(value);
 				setPageError("");
 				if (route.mode === "edit" && collection) {
-					const known = new Set([...collection.fields.map((field) => field.key), ...imageFieldKeys]);
+					const known = new Set([...collection.fields.map((field) => field.key), ...imageFieldKeys, "targetType", "stallId", "stallName", "stallNumber", "productId", "productCollection", "productName", "productPrice"]);
 					const savedImage = recordImageSource(value);
-					setFormValues(Object.fromEntries(collection.fields.map((field) => [field.key, field.type === "image" ? savedImage ?? "" : displayValue(value[field.key]).replace(/^—$/, "")])));
+					setFormValues({
+						...Object.fromEntries(collection.fields.map((field) => [field.key, field.type === "image" ? savedImage ?? "" : displayValue(value[field.key]).replace(/^—$/, "")])),
+						promoStallId: typeof value.stallId === "string" ? value.stallId : "",
+						promoProductKey: typeof value.productId === "string" && typeof value.productCollection === "string" ? `${value.productCollection}:${value.productId}` : "",
+					});
 					const extra = Object.fromEntries(Object.entries(value).filter(([key]) => !known.has(key) && !isImageFieldKey(key) && !["id", "createdAt", "updatedAt"].includes(key)));
 					setExtraJson(JSON.stringify(extra, null, 2));
 				}
@@ -814,7 +904,7 @@ export default function AdminWorkspace() {
 	useEffect(() => {
 		if (route.mode !== "create" && route.mode !== "edit") return;
 		void Promise.resolve().then(() => {
-			setFormValues(route.mode === "create" ? { status: "Aktif" } : {});
+			setFormValues(route.mode === "create" ? { status: "Aktif", promoStallId: "", promoProductKey: "" } : {});
 			setExtraJson("{}");
 			setIsUploadingImage(false);
 		});
@@ -857,6 +947,10 @@ export default function AdminWorkspace() {
 	const pageCount = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
 	const pageRecords = filteredRecords.slice((page - 1) * pageSize, page * pageSize);
 	const allVisibleSelected = pageRecords.length > 0 && pageRecords.every((item) => selectedIds.includes(item.id));
+	const mapPreviewUrl = locationMapUrl(formValues.latitude ?? "", formValues.longitude ?? "");
+	const detailPromoPercent = detailRecord && discountableCollections.has(collectionName)
+		? getActivePromoPercent(promoRecords, localToday || localDateKey(), detailRecord, collectionName, selectedStall?.id ?? "")
+		: 0;
 
 	function showNotice(message: string, preserveForNavigation = false) {
 		if (preserveForNavigation) window.sessionStorage.setItem("splendid-admin-flash", message);
@@ -1030,7 +1124,9 @@ export default function AdminWorkspace() {
 
 	async function refreshPromoDiscount() {
 		try {
-			setPromoDiscountPercent(getActivePromoPercent(await listRecords("promos")));
+			const promos = await listRecords("promos");
+			setPromoRecords(promos);
+			setPromoDiscountPercent(getActivePromoPercent(promos));
 		} catch {
 			// Keep the last known discount when the promo list is temporarily unavailable.
 		}
@@ -1099,6 +1195,48 @@ export default function AdminWorkspace() {
 		if (collectionName === "promos" && String(payload.startDate) > String(payload.endDate)) {
 			setFormError("Tanggal berakhir harus sama dengan atau setelah tanggal mulai.");
 			return;
+		}
+		if (collectionName === "market_locations") {
+			const latitude = formValues.latitude?.trim() ?? "";
+			const longitude = formValues.longitude?.trim() ?? "";
+			if (Boolean(latitude) !== Boolean(longitude)) {
+				setFormError("Isi garis lintang dan garis bujur bersama-sama agar titik dapat tampil di peta Flutter.");
+				return;
+			}
+			if (latitude && (Number(latitude) < -90 || Number(latitude) > 90)) {
+				setFormError("Garis lintang harus berada antara -90 dan 90.");
+				return;
+			}
+			if (longitude && (Number(longitude) < -180 || Number(longitude) > 180)) {
+				setFormError("Garis bujur harus berada antara -180 dan 180.");
+				return;
+			}
+		}
+		if (collectionName === "promos") {
+			if (promoDataLoading) {
+				setFormError("Tunggu sampai daftar stan dan produk selesai dimuat.");
+				return;
+			}
+			if (formValues.promoStallId && !selectedPromoStall) {
+				setFormError("Stan promo tidak ditemukan. Pilih kembali stan yang tersedia.");
+				return;
+			}
+			if (formValues.promoProductKey && !selectedPromoProduct) {
+				setFormError("Produk promo tidak ditemukan. Pilih kembali produk yang tersedia.");
+				return;
+			}
+			if (selectedPromoProduct && !selectedPromoStall) {
+				setFormError("Pilih stan sebelum memilih produk promo.");
+				return;
+			}
+			payload.targetType = selectedPromoProduct ? "product" : selectedPromoStall ? "stall" : "all";
+			payload.stallId = selectedPromoStall?.id ?? "";
+			payload.stallName = selectedPromoStall ? primaryText(selectedPromoStall) : "";
+			payload.stallNumber = selectedPromoStall ? stallNumber(selectedPromoStall) : "";
+			payload.productId = selectedPromoProduct?.record.id ?? "";
+			payload.productCollection = selectedPromoProduct?.collection ?? "";
+			payload.productName = selectedPromoProduct ? primaryText(selectedPromoProduct.record) : "";
+			payload.productPrice = selectedPromoProduct?.record.price ?? "";
 		}
 		setIsSaving(true);
 		try {
@@ -1309,7 +1447,7 @@ export default function AdminWorkspace() {
 
 					{route.mode === "list" && collectionName === "promos" && (
 						<div className={`flex flex-wrap items-center justify-between gap-4 rounded-2xl border p-5 ${panelTheme}`}>
-							<div><h2 className="font-bold">Diskon untuk semua produk</h2><p className={`mt-1 text-sm ${textMuted}`}>Promo aktif berlaku untuk produk bunga serta semua produk burung, ikan hias, hewan peliharaan, dan perlengkapan di semua stan. Jadwal mengikuti tanggal promo.</p></div>
+							<div><h2 className="font-bold">Promo untuk produk dan stan</h2><p className={`mt-1 text-sm ${textMuted}`}>Promo dapat berlaku umum, untuk satu stan, atau untuk produk tertentu. Promo yang dipilih akan tampil di Flutter bersama nama produk dan stan.</p></div>
 							<span className={`rounded-full px-3 py-1.5 text-sm font-semibold ${promoDiscountPercent > 0 ? "bg-emerald-50 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{promoDiscountPercent > 0 ? `Diskon aktif ${promoDiscountPercent}%` : "Belum ada diskon aktif"}</span>
 						</div>
 					)}
@@ -1417,6 +1555,7 @@ export default function AdminWorkspace() {
 										{pageRecords.map((item) => {
 											const itemStatus = collectionName === "promos" ? promoStatusLabel(item, localToday) : displayValue(item.status);
 											const active = collectionName === "promos" ? itemStatus === "Aktif" && Number(item.discountPercent) > 0 : String(item.status ?? "").toLocaleLowerCase("id-ID") === "aktif";
+							const itemPromoPercent = discountableCollections.has(collectionName) ? getActivePromoPercent(promoRecords, localToday || localDateKey(), item, collectionName, selectedStall?.id ?? "") : 0;
 											return (
 												<div key={item.id} className="grid gap-3 px-4 py-4 md:grid-cols-[2rem_minmax(0,1.4fr)_minmax(7rem,1fr)_minmax(7rem,.7fr)_minmax(6rem,.6fr)_10rem] md:items-center md:px-5">
 												{canDeleteRecords ? <input aria-label={`Pilih ${primaryText(item)}`} type="checkbox" checked={selectedIds.includes(item.id)} onChange={() => toggleSelect(item.id)} /> : <span aria-hidden="true" />}
@@ -1424,14 +1563,14 @@ export default function AdminWorkspace() {
 										{recordImageSource(item) && <Image src={recordImageSource(item)!} alt="" width={48} height={48} unoptimized className="size-12 shrink-0 rounded-lg border border-slate-200 object-cover" />}
 														<span className="min-w-0">
 															<strong className="block truncate text-sm">{primaryText(item)}</strong>
-															<span className={`mt-1 block truncate text-xs ${textMuted}`}>{typeof item.description === "string" ? item.description : typeof item.email === "string" ? item.email : `Diperbarui ${formatDate(item.updatedAt)}`}</span>
+										<span className={`mt-1 block truncate text-xs ${textMuted}`}>{collectionName === "community_posts" && typeof item.content === "string" ? item.content : typeof item.description === "string" ? item.description : typeof item.email === "string" ? item.email : `Diperbarui ${formatDate(item.updatedAt)}`}</span>
 														</span>
 													</button>
 													<span className="text-sm text-slate-600 dark:text-slate-300"><span className="mr-2 text-xs text-slate-400 md:hidden">{collectionName === "promos" ? "Masa berlaku" : "Kategori"}</span>{collectionName === "promos" ? `${String(item.startDate ?? "—")} – ${String(item.endDate ?? "—")}` : displayValue(item.category ?? item.sector ?? item.role)}</span>
-													<span className="text-sm font-semibold text-slate-700 dark:text-slate-200"><span className="mr-2 text-xs text-slate-400 md:hidden">{collectionName === "promos" ? "Diskon" : "Harga / diskon / stok"}</span>{item.price !== undefined ? discountableCollections.has(collectionName) && promoDiscountPercent > 0 ? <span className="block"><span className="block text-xs font-normal text-slate-500 line-through">{formatCurrency(item.price)}</span><span className="text-emerald-700 dark:text-emerald-300">{formatCurrency(Number(item.price) * (100 - promoDiscountPercent) / 100)}</span><span className="ml-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">−{promoDiscountPercent}%</span></span> : formatCurrency(item.price) : item.discountPercent !== undefined ? `${formatQuantity(item.discountPercent)}%` : item.stock !== undefined ? formatQuantity(item.stock) : "—"}</span>
+												<span className="text-sm font-semibold text-slate-700 dark:text-slate-200"><span className="mr-2 text-xs text-slate-400 md:hidden">{collectionName === "promos" ? "Diskon" : "Harga / diskon / stok"}</span>{item.price !== undefined ? itemPromoPercent > 0 ? <span className="block"><span className="block text-xs font-normal text-slate-500 line-through">{formatCurrency(item.price)}</span><span className="text-emerald-700 dark:text-emerald-300">{formatCurrency(Number(item.price) * (100 - itemPromoPercent) / 100)}</span><span className="ml-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300">−{itemPromoPercent}%</span></span> : formatCurrency(item.price) : item.discountPercent !== undefined ? `${formatQuantity(item.discountPercent)}%` : item.stock !== undefined ? formatQuantity(item.stock) : "—"}</span>
 													<span><span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-semibold ${active ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : item.status ? "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300" : "text-slate-400"}`}>{itemStatus}</span></span>
 													<div className="flex flex-wrap gap-2 md:justify-end">
-														{collectionName === "market_locations" && <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([item.latitude, item.longitude].filter(Boolean).join(",") || [primaryText(item), item.sector].filter(Boolean).join(" "))}`} target="_blank" rel="noreferrer" className="rounded-lg border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:text-emerald-300 dark:hover:bg-emerald-950">Lihat peta</a>}
+													{collectionName === "market_locations" && <a href={locationMapUrl(String(item.latitude ?? ""), String(item.longitude ?? "")) ?? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent([primaryText(item), item.sector].filter(Boolean).join(" "))}`} target="_blank" rel="noreferrer" className="rounded-lg border border-emerald-200 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:text-emerald-300 dark:hover:bg-emerald-950">Lihat peta</a>}
 														<Link href={editUrl(item.id)} className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800">Ubah</Link>
 													{canDeleteRecords && <button onClick={() => requestDelete(item)} className="rounded-lg border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950">Hapus</button>}
 													</div>
@@ -1453,7 +1592,7 @@ export default function AdminWorkspace() {
 						<section className={`mx-auto max-w-3xl rounded-2xl border p-5 sm:p-7 ${panelTheme}`}>
 							<div className="mb-6">
 								<p className={`text-sm ${textMuted}`}>{route.mode === "create" ? `Isi informasi ${collection.singular.toLocaleLowerCase("id-ID")} baru.` : "Perbarui informasi lalu simpan perubahan."}</p>
-								{collectionName === "promos" && <p className="mt-1 text-xs text-emerald-700">Promo mencakup semua produk. Isi masa berlaku, besaran diskon, deskripsi, dan syarat promo.</p>}
+								{collectionName === "promos" && <p className="mt-1 text-xs text-emerald-700">Pilih stan dan produk yang sudah tersedia. Nama serta deskripsi promo akan diisi dari produk dan masih bisa diedit.</p>}
 								{route.mode === "edit" && <p className={`mt-1 text-xs ${textMuted}`}>ID data: {recordId || "belum dipilih"}</p>}
 							</div>
 							{isStallCollection && (!routeContextReady || !selectedStall) ? (
@@ -1465,6 +1604,40 @@ export default function AdminWorkspace() {
 								<div className="rounded-xl bg-amber-50 p-4 text-sm text-amber-900">Data tidak ditemukan. Buka halaman ini dari tombol Ubah pada daftar data.</div>
 							) : (
 								<form onSubmit={handleRecordSubmit} className="space-y-5">
+									{collectionName === "promos" && <div className="grid gap-4 rounded-xl border border-emerald-100 bg-emerald-50/60 p-4 sm:grid-cols-2">
+										<label className="block space-y-1.5 text-sm font-medium text-slate-700" htmlFor="promo-stall-select">
+											<span>Stan promo</span>
+											<select id="promo-stall-select" className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-emerald-500" value={formValues.promoStallId ?? ""} disabled={promoDataLoading} onChange={(event) => setFormValues((current) => ({ ...current, promoStallId: event.target.value, promoProductKey: "" }))}>
+												<option value="">Semua stan (promo umum)</option>
+												{promoStalls.map((stall) => <option key={stall.id} value={stall.id}>{collections[String(stall.category)]?.singular ?? String(stall.category ?? "Stan")} · {primaryText(stall)} (Stan {stallNumber(stall)})</option>)}
+											</select>
+										</label>
+										<label className="block space-y-1.5 text-sm font-medium text-slate-700" htmlFor="promo-product-select">
+											<span>Produk promo</span>
+											<select id="promo-product-select" className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-emerald-500 disabled:bg-slate-100" value={formValues.promoProductKey ?? ""} disabled={promoDataLoading || !selectedPromoStall} onChange={(event) => {
+												const selected = promoProductsForStall.find(({ collection: itemCollection, record: item }) => `${itemCollection}:${item.id}` === event.target.value);
+												setFormValues((current) => ({
+													...current,
+													promoProductKey: event.target.value,
+													...(selected ? {
+														name: `Promo ${primaryText(selected.record)}`,
+														description: `Diskon khusus ${primaryText(selected.record)} di ${primaryText(selectedPromoStall!)}.`,
+													} : {}),
+												}));
+											}}>
+												<option value="">Semua produk di stan terpilih</option>
+												{promoProductsForStall.map(({ collection: itemCollection, record: item }) => <option key={`${itemCollection}:${item.id}`} value={`${itemCollection}:${item.id}`}>{primaryText(item)}{item.price !== undefined ? ` · ${formatCurrency(item.price)}` : ""}</option>)}
+												{!promoDataLoading && selectedPromoStall && promoProductsForStall.length === 0 && <option disabled value="">Belum ada produk aktif di stan ini</option>}
+											</select>
+										</label>
+										<p className={`sm:col-span-2 text-xs ${textMuted}`}>{promoDataLoading ? "Memuat stan dan produk…" : selectedPromoProduct ? `Produk dipilih: ${primaryText(selectedPromoProduct.record)} · Stan ${stallNumber(selectedPromoStall!)}.` : selectedPromoStall ? "Promo berlaku untuk semua produk aktif pada stan yang dipilih." : "Tanpa pilihan stan, promo berlaku umum seperti sebelumnya."}</p>
+										{promoDataError && <p role="alert" className="sm:col-span-2 text-xs text-rose-700">{promoDataError}</p>}
+									</div>}
+									{collectionName === "market_locations" && <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm">
+										<p className="font-semibold">Titik lokasi untuk Flutter</p>
+										<p className={`mt-1 text-xs ${textMuted}`}>Isi garis lintang dan bujur sebagai pasangan koordinat. Nilainya dipakai untuk menempatkan titik di peta.</p>
+										{mapPreviewUrl ? <a className="mt-2 inline-flex font-semibold text-emerald-700 underline" href={mapPreviewUrl} target="_blank" rel="noreferrer">Pratinjau titik di OpenStreetMap</a> : <p className="mt-2 text-xs text-amber-700">Masukkan koordinat valid untuk melihat pratinjau peta.</p>}
+									</div>}
 									<div className="grid gap-4 sm:grid-cols-2">
 										{collection.fields.map((field) => <FieldInput key={field.key} field={field} value={formValues[field.key] ?? (field.key === "status" && route.mode === "create" ? "Aktif" : "")} onChange={(value) => setFormValues((current) => ({ ...current, [field.key]: value }))} />)}
 									</div>
@@ -1476,7 +1649,7 @@ export default function AdminWorkspace() {
 									{formError && <p role="alert" className="rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-800">{formError}</p>}
 									<div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-5 dark:border-slate-800">
 										<Button onClick={() => router.push(listPathWithStall(collectionName, selectedStall?.id ?? ""))}>Batal</Button>
-										<Button type="submit" variant="primary" disabled={isSaving || isUploadingImage || (route.mode === "edit" && !record)}>{isUploadingImage ? "Mengunggah gambar…" : isSaving ? "Menyimpan…" : route.mode === "create" ? "Simpan data" : "Simpan perubahan"}</Button>
+										<Button type="submit" variant="primary" disabled={isSaving || isUploadingImage || (collectionName === "promos" && promoDataLoading) || (route.mode === "edit" && !record)}>{isUploadingImage ? "Mengunggah gambar…" : isSaving ? "Menyimpan…" : collectionName === "promos" && promoDataLoading ? "Memuat produk…" : route.mode === "create" ? "Simpan data" : "Simpan perubahan"}</Button>
 									</div>
 								</form>
 							)}
@@ -1513,7 +1686,7 @@ export default function AdminWorkspace() {
 
 			{isAddingStall && isStallList && !stallId && <Modal title="Tambah stan baru" onClose={() => { if (!isCreatingStall) { setIsAddingStall(false); setNewStallPhoto(""); } }}><form onSubmit={(event) => void addStall(event)} className="space-y-4"><label className="block space-y-1.5 text-sm font-medium">Nama stan<input autoFocus required maxLength={120} value={newStallName} onChange={(event) => setNewStallName(event.target.value)} className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm outline-none focus:border-emerald-500 focus:ring-4 focus:ring-emerald-100" placeholder="Contoh: Kios Melati" /></label><FieldInput field={{ key: "photoUrl", label: "Foto stan", type: "image" }} value={newStallPhoto} onChange={setNewStallPhoto} /><p className="text-sm text-slate-500">Nomor stan berikutnya: <strong>Stan {nextStallNumber}</strong></p><div className="flex justify-end gap-2"><Button disabled={isCreatingStall || isUploadingStallPhoto} onClick={() => { setIsAddingStall(false); setNewStallPhoto(""); }}>Batal</Button><Button type="submit" variant="primary" disabled={isCreatingStall || !newStallName.trim()}>{isUploadingStallPhoto ? "Mengunggah foto…" : isCreatingStall ? "Menyimpan…" : "Simpan stan"}</Button></div></form></Modal>}
 			{stallToDelete && <Modal title="Hapus stan?" onClose={() => { if (!isDeletingStall) setStallToDelete(null); }}><p className="text-sm text-slate-600 dark:text-slate-300">Stan <strong>{typeof stallToDelete.name === "string" ? stallToDelete.name : `Stan ${stallNumber(stallToDelete)}`}</strong> akan dihapus. Stan hanya bisa dihapus jika tidak memiliki barang.</p><div className="mt-6 flex justify-end gap-2"><Button disabled={isDeletingStall} onClick={() => setStallToDelete(null)}>Batal</Button><Button variant="danger" disabled={isDeletingStall} onClick={() => void deleteStall(stallToDelete)}>{isDeletingStall ? "Menghapus…" : "Ya, hapus stan"}</Button></div></Modal>}
-			{detailRecord && <Modal title={primaryText(detailRecord)} onClose={() => setDetailRecord(null)}><div className="divide-y divide-slate-100 dark:divide-slate-800">{Object.entries(detailRecord).map(([key, value]) => <div key={key} className="grid grid-cols-[minmax(7rem,.7fr)_minmax(0,1fr)] gap-4 py-2 text-sm"><span className="font-medium capitalize text-slate-500">{key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}</span>{isImageFieldKey(key) && imageSource(value) ? <Image src={imageSource(value)!} alt={`Gambar ${primaryText(detailRecord)}`} width={640} height={480} unoptimized className="h-auto max-h-72 max-w-full rounded-xl object-contain" /> : key === "price" && discountableCollections.has(collectionName) && promoDiscountPercent > 0 ? <span><span className="line-through text-slate-500">{formatCurrency(value)}</span><br /><strong className="text-emerald-700">{formatCurrency(Number(value) * (100 - promoDiscountPercent) / 100)}</strong><br /><span className="text-xs text-emerald-700">Diskon {promoDiscountPercent}%</span></span> : <span className="break-words">{key === "price" ? formatCurrency(value) : key === "stock" ? formatQuantity(value) : displayValue(value)}</span>}</div>)}</div></Modal>}
+			{detailRecord && <Modal title={primaryText(detailRecord)} onClose={() => setDetailRecord(null)}><div className="divide-y divide-slate-100 dark:divide-slate-800">{Object.entries(detailRecord).map(([key, value]) => <div key={key} className="grid grid-cols-[minmax(7rem,.7fr)_minmax(0,1fr)] gap-4 py-2 text-sm"><span className="font-medium capitalize text-slate-500">{key.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`)}</span>{isImageFieldKey(key) && imageSource(value) ? <Image src={imageSource(value)!} alt={`Gambar ${primaryText(detailRecord)}`} width={640} height={480} unoptimized className="h-auto max-h-72 max-w-full rounded-xl object-contain" /> : key === "price" && discountableCollections.has(collectionName) && detailPromoPercent > 0 ? <span><span className="line-through text-slate-500">{formatCurrency(value)}</span><br /><strong className="text-emerald-700">{formatCurrency(Number(value) * (100 - detailPromoPercent) / 100)}</strong><br /><span className="text-xs text-emerald-700">Diskon {detailPromoPercent}%</span></span> : <span className="break-words">{key === "price" ? formatCurrency(value) : key === "stock" ? formatQuantity(value) : displayValue(value)}</span>}</div>)}</div></Modal>}
 			{deleteTarget && canDeleteRecords && <Modal title="Konfirmasi penghapusan" onClose={() => setDeleteTarget(null)}><p className="text-sm text-slate-600 dark:text-slate-300">{deleteTarget.id === "selected" ? `Hapus ${selectedIds.length} data yang dipilih? Tindakan ini tidak dapat dibatalkan.` : <>Hapus <strong>{primaryText(deleteTarget)}</strong>? Tindakan ini tidak dapat dibatalkan.</>}</p><div className="mt-6 flex justify-end gap-2"><Button onClick={() => setDeleteTarget(null)}>Batal</Button><Button variant="danger" disabled={isDeleting} onClick={() => deleteTarget.id === "selected" ? void deleteSelected() : void performDelete(deleteTarget)}>{isDeleting ? "Menghapus…" : "Hapus"}</Button></div></Modal>}
 		</div>
 	);
